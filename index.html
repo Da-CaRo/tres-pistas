@@ -601,6 +601,7 @@
         function finalizarTurno(mazoVacio = false) {
             clearInterval(gameState.intervalo);
             gameState.terminoPorMazoVacio = mazoVacio;
+            reproducirSonidoFinTurno(mazoVacio);
 
             const acertadasSet = getAcertadasTurnoSet();
 
@@ -623,6 +624,42 @@
             guardarEnStorage();
             mostrarRevisionTurno();
         }
+
+        let audioCtx = null;
+        const sonidosTurno = {
+            tiempo: new Audio('./audio/fin-tiempo.mp3'),
+            mazo: new Audio('./audio/fin-mazo.mp3')
+        };
+
+        sonidosTurno.tiempo.preload = 'auto';
+        sonidosTurno.mazo.preload = 'auto';
+        sonidosTurno.tiempo.volume = 0.8;
+        sonidosTurno.mazo.volume = 0.8;
+
+        function reproducirSonidoFinTurno(mazoVacio = false) {
+            const clip = mazoVacio ? sonidosTurno.mazo : sonidosTurno.tiempo;
+            if (!clip) return;
+
+            try {
+                // Detiene el otro por si se encadenan turnos rápidos y reinicia posición
+                const otro = mazoVacio ? sonidosTurno.tiempo : sonidosTurno.mazo;
+                otro.pause();
+                otro.currentTime = 0;
+
+                clip.pause();
+                clip.currentTime = 0;
+
+                const promesa = clip.play();
+                if (promesa && typeof promesa.catch === 'function') {
+                    promesa.catch((err) => {
+                        console.warn('Audio bloqueado o no disponible:', err);
+                    });
+                }
+            } catch (e) {
+                console.warn('Error al reproducir el audio de fin de turno:', e);
+            }
+        }
+
 
         function mostrarFinJuego() {
             gameBoard.innerHTML = `
