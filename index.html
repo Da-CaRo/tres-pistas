@@ -265,6 +265,17 @@
     <script type="module">
         document.getElementById('currentYearFooter').textContent = new Date().getFullYear();
 
+
+        function logInicioTurno() {
+            const equipo = gameState.equipoActual === 1 ? 'Azul' : 'Rojo';
+            console.group(`[Ronda ${gameState.rondaActual} - Turno Equipo ${equipo}]`);
+            console.log('Total cartas restantes:', gameState.palabrasRestantes.length);
+            console.log('Indice actual:', gameState.indiceActual, '-> Carta:', gameState.palabrasRestantes[gameState.indiceActual]);
+            console.log('Orden mazo restante:', [...gameState.palabrasRestantes]);
+            console.table(gameState.palabrasRestantes.map((palabra, idx) => ({ idx, palabra })));
+            console.groupEnd();
+        }
+
         // 1. BANCO DE PALABRAS AMPLIADO
         import { BANCO_PALABRAS } from './data/palabras.js';
 
@@ -282,7 +293,11 @@
             },
             equipoActual: 1,
             puntosTurno: 0,
-            palabrasSaltadasEsteTurno: [] // <--- AÑADIR ESTA LÍNEA
+            palabrasSaltadasEsteTurno: [],
+            revisionTurno: [],
+            ultimaPalabraEnPantalla: null,
+            terminoPorMazoVacio: false,
+            enRevision: false
         };
 
         // 3. ELEMENTOS DEL DOM
@@ -414,22 +429,57 @@
         function empezarTurno() {
             gameState.tiempoRestante = gameState.tiempoConfigurado;
             gameState.puntosTurno = 0;
-            gameState.palabrasSaltadasEsteTurno = []; // Limpiamos saltos del turno anterior
+            gameState.palabrasSaltadasEsteTurno = [];
+            gameState.revisionTurno = [];
+            gameState.ultimaPalabraEnPantalla = null;
+            gameState.enRevision = false;
 
             renderizarInterfazTurno();
+            logInicioTurno();
 
             gameState.intervalo = setInterval(() => {
                 gameState.tiempoRestante--;
                 const timerEl = document.getElementById('timer');
                 if (timerEl) timerEl.textContent = `${gameState.tiempoRestante}s`;
-                if (gameState.tiempoRestante <= 0) finalizarTurno();
+                if (gameState.tiempoRestante <= 0) finalizarTurno(false);
             }, 1000);
+        }
 
-            console.log(gameState.palabrasRestantes)
+        function getAcertadasTurnoSet() {
+            return new Set(
+                gameState.revisionTurno
+                    .filter(item => item.estadoActual === 'acertada')
+                    .map(item => item.palabra)
+            );
+        }
 
+        function buscarSiguienteIndiceDisponible(desdeIndice, excluirSet) {
+            const total = gameState.palabrasRestantes.length;
+            if (total === 0) return -1;
+
+            for (let offset = 1; offset <= total; offset++) {
+                const idx = (desdeIndice + offset) % total;
+                if (!excluirSet.has(gameState.palabrasRestantes[idx])) {
+                    return idx;
+                }
+            }
+            return -1;
         }
 
         function renderizarInterfazTurno() {
+            const acertadasSet = getAcertadasTurnoSet();
+
+            // Asegura que indiceActual apunte a una carta no acertada en este turno
+            if (acertadasSet.has(gameState.palabrasRestantes[gameState.indiceActual])) {
+                const siguienteIdx = buscarSiguienteIndiceDisponible(gameState.indiceActual, acertadasSet);
+                if (siguienteIdx === -1) {
+                    clearInterval(gameState.intervalo);
+                    finalizarTurno(true);
+                    return;
+                }
+                gameState.indiceActual = siguienteIdx;
+            }
+
             const palabra = gameState.palabrasRestantes[gameState.indiceActual];
             const displayArea = document.getElementById('word-display-area');
 
@@ -446,7 +496,6 @@
             const oldButtons = document.getElementById('action-buttons');
             if (oldButtons) oldButtons.remove();
 
-            // NUEVA LÓGICA: Solo incluimos el botón de saltar si NO es la Ronda 1
             const skipButtonHTML = gameState.rondaActual !== 1
                 ? `<button id="skip-btn" class="bg-red-500/20 text-red-400 border-2 border-red-500/50 px-10 py-4 rounded-xl font-bold hover:bg-red-500 hover:text-white transition uppercase text-base">
                 Saltar
@@ -466,7 +515,6 @@
 
             document.getElementById('correct-btn').onclick = marcarAcierto;
 
-            // Solo asignamos el evento si el botón existe
             const skipBtn = document.getElementById('skip-btn');
             if (skipBtn) {
                 skipBtn.onclick = saltarPalabra;
@@ -474,92 +522,106 @@
         }
 
         function marcarAcierto() {
+            const palabraActual = gameState.palabrasRestantes[gameState.indiceActual];
+            if (!palabraActual) return;
+
+            registrarEnRevision(palabraActual, 'acertada');
             gameState.puntosTurno++;
+            actualizarPuntosEquipo(1);
 
-            const equipoKey = gameState.equipoActual === 1 ? 'equipo1' : 'equipo2';
-            const equipoPrefix = gameState.equipoActual === 1 ? 't1' : 't2';
-            const rondaKey = `r${gameState.rondaActual}`;
+            const acertadasSet = getAcertadasTurnoSet();
+            const siguienteIdx = buscarSiguienteIndiceDisponible(gameState.indiceActual, acertadasSet);
 
-            gameState.puntos[equipoKey][rondaKey]++;
-            gameState.puntos[equipoKey].total++;
-            document.getElementById(`${equipoPrefix}-${rondaKey}`).textContent = gameState.puntos[equipoKey][rondaKey];
-            document.getElementById(`${equipoPrefix}-total`).textContent = gameState.puntos[equipoKey].total;
+            guardarEnStorage();
 
-            // Quitamos la palabra acertada del mazo
-            gameState.palabrasRestantes.splice(gameState.indiceActual, 1);
-
-            guardarEnStorage()
-
-            if (gameState.palabrasRestantes.length === 0) {
-                finalizarTurno();
+            if (siguienteIdx === -1) {
+                clearInterval(gameState.intervalo);
+                finalizarTurno(true);
             } else {
-                // Ajustamos el índice si borramos la última palabra de la lista
-                if (gameState.indiceActual >= gameState.palabrasRestantes.length) {
-                    gameState.indiceActual = 0;
-                }
+                gameState.indiceActual = siguienteIdx;
 
-                // Comprobamos si la palabra que queda tras el acierto ya estaba saltada
                 const palabraNueva = gameState.palabrasRestantes[gameState.indiceActual];
                 if (gameState.palabrasSaltadasEsteTurno.includes(palabraNueva)) {
                     clearInterval(gameState.intervalo);
-                    alert("Ya no quedan más palabras por jugar en este turno.");
-                    finalizarTurno();
+                    finalizarTurno(true);
                 } else {
                     renderizarInterfazTurno();
                 }
             }
-
-            console.log(gameState.puntosTurno)
         }
 
         function saltarPalabra() {
-            // 1. Marcamos la palabra actual como saltada
             const palabraActual = gameState.palabrasRestantes[gameState.indiceActual];
+            if (!palabraActual) return;
+
             if (!gameState.palabrasSaltadasEsteTurno.includes(palabraActual)) {
                 gameState.palabrasSaltadasEsteTurno.push(palabraActual);
             }
 
-            guardarEnStorage()
+            registrarEnRevision(palabraActual, 'saltada');
 
-            // 2. Buscamos la siguiente palabra que NO esté en la lista de saltadas
-            let siguienteIndice = (gameState.indiceActual + 1) % gameState.palabrasRestantes.length;
-            let proximaPalabra = gameState.palabrasRestantes[siguienteIndice];
+            const excluidas = new Set([
+                ...getAcertadasTurnoSet(),
+                ...gameState.palabrasSaltadasEsteTurno
+            ]);
+            const siguienteIdx = buscarSiguienteIndiceDisponible(gameState.indiceActual, excluidas);
 
-            // 3. Si la siguiente ya está saltada, significa que hemos recorrido todo lo disponible
-            if (gameState.palabrasSaltadasEsteTurno.includes(proximaPalabra)) {
+            guardarEnStorage();
+
+            if (siguienteIdx === -1) {
                 clearInterval(gameState.intervalo);
-                gameState.indiceActual = siguienteIndice;
-                alert("¡Has recorrido todas las palabras! No quedan más palabras nuevas en este turno.");
-                finalizarTurno();
+                finalizarTurno(true);
             } else {
-                // Si no está saltada, avanzamos normal
-                gameState.indiceActual = siguienteIndice;
+                gameState.indiceActual = siguienteIdx;
                 renderizarInterfazTurno();
             }
-
-            console.log(gameState.puntosTurno)
         }
 
-        function finalizarTurno() {
-            console.log(gameState.puntosTurno)
+        function registrarEnRevision(palabra, estadoInicial) {
+            gameState.revisionTurno.push({
+                palabra,
+                estadoOriginal: estadoInicial, // 'acertada' | 'saltada' | 'ultima'
+                estadoActual: estadoInicial
+            });
+        }
 
+        // Función auxiliar para sumar o restar puntos de forma limpia
+        function actualizarPuntosEquipo(cantidad) {
+            const equipoKey = gameState.equipoActual === 1 ? 'equipo1' : 'equipo2';
+            const equipoPrefix = gameState.equipoActual === 1 ? 't1' : 't2';
+            const rondaKey = `r${gameState.rondaActual}`;
+
+            gameState.puntos[equipoKey][rondaKey] += cantidad;
+            gameState.puntos[equipoKey].total += cantidad;
+
+            document.getElementById(`${equipoPrefix}-${rondaKey}`).textContent = gameState.puntos[equipoKey][rondaKey];
+            document.getElementById(`${equipoPrefix}-total`).textContent = gameState.puntos[equipoKey].total;
+        }
+
+        function finalizarTurno(mazoVacio = false) {
             clearInterval(gameState.intervalo);
+            gameState.terminoPorMazoVacio = mazoVacio;
 
-            const nombreEquipo = gameState.equipoActual === 1 ? "Equipo Azul" : "Equipo Rojo";
-            alert(`¡Tiempo! El ${nombreEquipo} ha sumado ${gameState.puntosTurno} puntos.`);
+            const acertadasSet = getAcertadasTurnoSet();
 
-            if (gameState.tiempoRestante <= 0 && gameState.palabrasRestantes.length > 0) {
-                gameState.indiceActual = (gameState.indiceActual + 1) % gameState.palabrasRestantes.length;
+            if (!mazoVacio && gameState.palabrasRestantes.length > 0) {
+                const palabraEnPantalla = gameState.palabrasRestantes[gameState.indiceActual];
+                gameState.ultimaPalabraEnPantalla = palabraEnPantalla;
+
+                if (
+                    palabraEnPantalla &&
+                    !acertadasSet.has(palabraEnPantalla) &&
+                    !gameState.palabrasSaltadasEsteTurno.includes(palabraEnPantalla)
+                ) {
+                    registrarEnRevision(palabraEnPantalla, 'ultima');
+                }
+            } else {
+                gameState.ultimaPalabraEnPantalla = null;
             }
 
-            gameState.equipoActual = (gameState.equipoActual === 1) ? 2 : 1;
-            guardarEnStorage()
-            gameState.puntosTurno = 0;
-
-            // IMPORTANTE: Limpiar vistas para el inicio del próximo turno
-            gameState.palabrasVistasEsteTurno = [];
-
-            prepararTablero();
+            gameState.enRevision = true;
+            guardarEnStorage();
+            mostrarRevisionTurno();
         }
 
         function mostrarFinJuego() {
@@ -637,7 +699,11 @@
 
             // Actualizamos los marcadores visuales con los datos cargados
             actualizarInterfazCompleta();
-            prepararTablero();
+            if (gameState.enRevision) {
+                mostrarRevisionTurno();
+            } else {
+                prepararTablero();
+            }
         }
 
         btnEmpezar.addEventListener('click', iniciarPartida);
@@ -649,10 +715,169 @@
         });
 
         document.getElementById('clear-storage-btn').addEventListener('click', () => {
-            limpiarStorage();
+            Object.keys(localStorage).forEach(key => {
+                if (key.startsWith('tresPistas_')) localStorage.removeItem(key);
+            });
+
             alert("Memoria limpiada. La página se recargará.");
             location.reload();
         });
+
+        function mostrarRevisionTurno() {
+            const listaPrevia = document.getElementById('revision-list');
+            const scrollAnterior = listaPrevia ? listaPrevia.scrollTop : 0;
+
+            const nombreEquipo = gameState.equipoActual === 1 ? "Equipo Azul" : "Equipo Rojo";
+            const colorEquipo = gameState.equipoActual === 1 ? "text-blue-400" : "text-red-400";
+
+            const filasHTML = gameState.revisionTurno.length > 0
+                ? gameState.revisionTurno.map((item, i) => {
+                    const esAcertada = item.estadoActual === 'acertada';
+
+                    let bordeClase = 'border-gray-700';
+                    let badgeHTML = '';
+                    if (esAcertada) {
+                        bordeClase = 'border-green-500/40';
+                        badgeHTML = `<span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-green-500/20 text-green-400">Acierto</span>`;
+                    } else if (item.estadoActual === 'saltada') {
+                        bordeClase = 'border-red-500/40';
+                        badgeHTML = `<span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-red-500/20 text-red-400">Saltada</span>`;
+                    } else {
+                        bordeClase = 'border-acento/50';
+                        badgeHTML = `<span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-cyan-500/20 text-acento">⏱️ Última</span>`;
+                    }
+
+                    const btnToggle = esAcertada
+                        ? `<button type="button" onclick="window.cambiarEstadoCarta(${i}, 'saltada')" class="text-xs font-bold px-3 py-1 rounded bg-red-500/15 text-red-400 hover:bg-red-500 hover:text-white transition">Marcar saltada</button>`
+                        : `<button type="button" onclick="window.cambiarEstadoCarta(${i}, 'acertada')" class="text-xs font-bold px-3 py-1 rounded bg-green-500/15 text-green-400 hover:bg-green-500 hover:text-gray-900 transition">Marcar acierto</button>`;
+
+                    return `
+                <div class="flex flex-wrap items-center justify-between gap-2 bg-gray-900 border ${bordeClase} px-4 py-2.5 rounded-lg">
+                    <div class="flex items-center gap-2 min-w-0">
+                        <span class="text-xs font-code text-tarjeta w-5">${i + 1}.</span>
+                        <span class="font-semibold text-white uppercase truncate">${item.palabra}</span>
+                        ${badgeHTML}
+                    </div>
+                    <div class="flex items-center">
+                        ${btnToggle}
+                    </div>
+                </div>
+            `;
+                }).join('')
+                : '<p class="text-sm text-tarjeta italic text-center py-4">No se jugó ninguna carta en este turno.</p>';
+
+            gameBoard.innerHTML = `
+        <div class="col-span-full flex flex-col items-center w-full max-w-2xl mx-auto px-2">
+            <div class="text-center mb-6">
+                <h2 class="text-3xl font-tres-pistas text-acento mb-1">¡Fin del turno!</h2>
+                <p class="text-sm text-tarjeta">
+                    <span class="font-bold ${colorEquipo}">${nombreEquipo}</span> ha sumado
+                    <span id="revision-puntos-turno" class="text-white font-bold text-lg">${gameState.puntosTurno}</span> puntos.
+                </p>
+            </div>
+
+            <div class="w-full bg-tarjeta border border-tarjeta rounded-2xl p-5 shadow-xl">
+                <h3 class="text-xs uppercase tracking-wider text-tarjeta font-bold mb-3">
+                    📋 Revisión del turno (${gameState.revisionTurno.length})
+                </h3>
+                <div id="revision-list" class="space-y-2 max-h-96 overflow-y-auto pr-1 mb-6">
+                    ${filasHTML}
+                </div>
+
+                <div class="flex justify-center pt-4 border-t border-gray-700">
+                    <button id="confirm-turn-btn" type="button" class="bg-[--color-acento] text-gray-900 px-10 py-3 rounded-xl font-bold hover:scale-105 transition shadow-lg uppercase text-sm item-glow">
+                        Confirmar y Siguiente Turno →
+                    </button>
+                </div>
+            </div>
+        </div>
+    `;
+
+            const listaNueva = document.getElementById('revision-list');
+            if (listaNueva) {
+                listaNueva.scrollTop = scrollAnterior;
+            }
+
+            document.getElementById('confirm-turn-btn').onclick = confirmarCambioTurno;
+        }
+
+        window.cambiarEstadoCarta = function (index, nuevoEstado) {
+            const item = gameState.revisionTurno[index];
+            if (!item || item.estadoActual === nuevoEstado) return;
+
+            const eraAcertada = item.estadoActual === 'acertada';
+            const seraAcertada = nuevoEstado === 'acertada';
+
+            item.estadoActual = nuevoEstado;
+
+            if (eraAcertada && !seraAcertada) {
+                gameState.puntosTurno--;
+                actualizarPuntosEquipo(-1);
+            } else if (!eraAcertada && seraAcertada) {
+                gameState.puntosTurno++;
+                actualizarPuntosEquipo(1);
+            }
+
+            guardarEnStorage();
+            mostrarRevisionTurno();
+        };
+
+        window.deshacerCarta = function (index) {
+            const item = gameState.revisionTurno[index];
+            if (!item) return;
+            window.cambiarEstadoCarta(index, item.estadoOriginal);
+        };
+
+        function confirmarCambioTurno() {
+            const acertadasFinales = getAcertadasTurnoSet();
+
+            let siguientePalabra = null;
+            const total = gameState.palabrasRestantes.length;
+
+            if (total > 0) {
+                const idxUltima = gameState.ultimaPalabraEnPantalla
+                    ? gameState.palabrasRestantes.indexOf(gameState.ultimaPalabraEnPantalla)
+                    : -1;
+
+                const tieneUltima = idxUltima >= 0;
+                const baseIdx = tieneUltima
+                    ? idxUltima
+                    : (gameState.indiceActual >= 0 && gameState.indiceActual < total ? gameState.indiceActual : 0);
+
+                const offsetInicial = tieneUltima ? 1 : 0;
+
+                for (let offset = offsetInicial; offset < total + offsetInicial; offset++) {
+                    const candidata = gameState.palabrasRestantes[(baseIdx + offset) % total];
+                    if (!acertadasFinales.has(candidata)) {
+                        siguientePalabra = candidata;
+                        break;
+                    }
+                }
+            }
+
+            gameState.palabrasRestantes = gameState.palabrasRestantes.filter(p => !acertadasFinales.has(p));
+
+            if (gameState.palabrasRestantes.length === 0 || gameState.terminoPorMazoVacio) {
+                gameState.indiceActual = 0;
+            } else if (siguientePalabra) {
+                const nuevoIdx = gameState.palabrasRestantes.indexOf(siguientePalabra);
+                gameState.indiceActual = nuevoIdx >= 0 ? nuevoIdx : 0;
+            } else {
+                gameState.indiceActual = 0;
+            }
+
+            gameState.equipoActual = (gameState.equipoActual === 1) ? 2 : 1;
+            gameState.puntosTurno = 0;
+            gameState.palabrasSaltadasEsteTurno = [];
+            gameState.revisionTurno = [];
+            gameState.ultimaPalabraEnPantalla = null;
+            gameState.terminoPorMazoVacio = false;
+            gameState.enRevision = false;
+
+            guardarEnStorage();
+            prepararTablero();
+        }
+
 
     </script>
     <!--
