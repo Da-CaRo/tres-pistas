@@ -14,7 +14,7 @@ export const BANCO_PALABRAS = [
     "Miley Cyrus", "El Ratoncito Pérez",
     "Kim Kardashian", "Bart Simpson",
     "Katy Perry", "Manuela Carmena",
-    "Justin Bueber", "Pablo Iglesias",
+    "Justin Bieber", "Pablo Iglesias",
     "Owen Wilson", "Terminator",
     "Bruce Willis", /*"Teniente Dan",*/
     /*"Rocco Sifredi",*/ /*"Francisco Franco",*/
